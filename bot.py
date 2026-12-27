@@ -2,7 +2,8 @@
 import os
 import sqlite3
 import asyncio
-
+from aiohttp import web
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import (
@@ -253,9 +254,35 @@ async def cancel(message: Message, state: FSMContext):
     )
 
 
-async def main():
-    await dp.start_polling(bot)
+WEBHOOK_PATH = "/webhook"
+
+
+async def on_startup(app):
+    base_url = os.getenv("RENDER_EXTERNAL_URL")
+    if not base_url:
+        raise RuntimeError("RENDER_EXTERNAL_URL sozlanmagan")
+
+    await bot.set_webhook(f"{base_url}{WEBHOOK_PATH}")
+
+
+app = web.Application()
+
+SimpleRequestHandler(
+    dispatcher=dp,
+    bot=bot
+).register(app, path=WEBHOOK_PATH)
+
+setup_application(app, dp, bot=bot)
+
+app.on_startup.append(on_startup)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    web.run_app(
+        app,
+        host="0.0.0.0",
+        port=int(os.getenv("PORT", 10000))
+    )
+
+
+
