@@ -36,7 +36,17 @@ CREATE TABLE IF NOT EXISTS masters (
 )
 """)
 db.commit()
-
+db.execute("""
+CREATE TABLE IF NOT EXISTS portfolio (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    master_id INTEGER NOT NULL,
+    file_id TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    caption TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+""")
+db.commit()
 
 class Register(StatesGroup):
     name = State()
@@ -49,17 +59,21 @@ class Register(StatesGroup):
 class Search(StatesGroup):
     profession = State()
     region = State()
-
+class Portfolio(StatesGroup):
+    upload = State()
 
 def main_menu():
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="🔍 Usta topish")],
             [KeyboardButton(text="📝 Usta sifatida ro‘yxatdan o‘tish")],
+            [KeyboardButton(text="👤 Mening profilim")],
+            [KeyboardButton(text="📸 Ishlarimni joylash")],
             [KeyboardButton(text="ℹ️ Loyiha haqida")]
         ],
         resize_keyboard=True
     )
+    
 
 
 @dp.message(CommandStart())
@@ -72,7 +86,34 @@ async def start(message: Message, state: FSMContext):
         "usta va mutaxassislarni topishingiz mumkin.",
         reply_markup=main_menu()
     )
+@dp.message(F.text == "👤 Mening profilim")
+async def my_profile(message: Message):
+    result = db.execute("""
+        SELECT name, profession, region, district, phone
+        FROM masters
+        WHERE user_id = ?
+    """, (message.from_user.id,)).fetchone()
 
+    if not result:
+        await message.answer(
+            "Siz hali usta sifatida ro‘yxatdan o‘tmagansiz."
+        )
+        return
+
+    name, profession, region, district, phone = result
+
+    count = db.execute("""
+        SELECT COUNT(*) FROM portfolio
+        WHERE master_id = ?
+    """, (message.from_user.id,)).fetchone()[0]
+
+    await message.answer(
+        f"👤 {name}\n\n"
+        f"🔧 Kasb: {profession}\n"
+        f"📍 Hudud: {region}, {district}\n"
+        f"📞 Telefon: {phone}\n"
+        f"📸 Ish namunalari: {count} ta"
+    )
 
 @dp.message(F.text == "ℹ️ Loyiha haqida")
 async def about(message: Message):
@@ -83,7 +124,68 @@ async def about(message: Message):
         "📍 Viloyat va tuman tanlash.\n"
         "🤝 Mijoz va ustalarni bog‘lash."
     )
+@dp.message(F.text == "📸 Ishlarimni joylash")
+async def portfolio_start(message: Message, state: FSMContext):
+    master = db.execute(
+        "SELECT user_id FROM masters WHERE user_id = ?",
+        (message.from_user.id,)
+    ).fetchone()
 
+    if not master:
+        await message.answer(
+            "Avval usta sifatida ro‘yxatdan o‘ting."
+        )
+        return
+
+    await state.set_state(Portfolio.upload)
+
+    await message.answer(
+        "📸 Bajarilgan ishingiz suratini yoki videosini yuboring.\n\n"
+        "Har bir yuborgan faylingiz profilingizga qo‘shiladi.\n"
+        "Tugatish uchun /done buyrug‘ini yuboring."
+    )
+
+
+@dp.message(Portfolio.upload, F.photo)
+async def portfolio_photo(message: Message):
+    file_id = message.photo[-1].file_id
+
+    db.execute("""
+        INSERT INTO portfolio (master_id, file_id, file_type)
+        VALUES (?, ?, ?)
+    """, (message.from_user.id, file_id, "photo"))
+
+    db.commit()
+
+    await message.answer(
+        "✅ Surat profilingizga qo‘shildi. Yana yuborishingiz mumkin."
+    )
+
+
+@dp.message(Portfolio.upload, F.video)
+async def portfolio_video(message: Message):
+    file_id = message.video.file_id
+
+    db.execute("""
+        INSERT INTO portfolio (master_id, file_id, file_type)
+        VALUES (?, ?, ?)
+    """, (message.from_user.id, file_id, "video"))
+
+    db.commit()
+
+    await message.answer(
+        "✅ Video profilingizga qo‘shildi. Yana yuborishingiz mumkin."
+    )
+
+
+@dp.message(Portfolio.upload, Command("done"))
+async def portfolio_done(message: Message, state: FSMContext):
+    await state.clear()
+
+    await message.answer(
+        "✅ Ish namunalaringiz saqlandi!",
+        reply_markup=main_menu()
+    )
 
 @dp.message(F.text == "📝 Usta sifatida ro‘yxatdan o‘tish")
 async def register_start(message: Message, state: FSMContext):
@@ -200,19 +302,21 @@ async def search_region(message: Message, state: FSMContext):
         return
 
     for user_id, name, job, area, district in results:
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[[
-                InlineKeyboardButton(
-                    text="📩 Aloqa so‘rash",
-                    callback_data=f"ask:{user_id}"
-                )
-            ]]
-        )
-        await message.answer(
-            f"👤 {name}\n"
-            f"🔧 Kasb: {job}\n"
-            f"📍 {area}, {district}",
-            reply_markup=keyboard
+                keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="👤 Profil va ish namunalarini ko‘rish",
+                        callback_data=f"profile:{user_id}"
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        text="📩 Aloqa so‘rash",
+                        callback_data=f"ask:{user_id}"
+                    )
+                ]
+            ]
         )
 
     await message.answer(
@@ -253,7 +357,53 @@ async def cancel(message: Message, state: FSMContext):
         reply_markup=main_menu()
     )
 
+@dp.callback_query(F.data.startswith("profile:"))
+async def view_master_profile(callback: CallbackQuery):
+    master_id = int(callback.data.split(":")[1])
 
+    result = db.execute("""
+        SELECT name, profession, region, district, phone
+        FROM masters
+        WHERE user_id = ?
+    """, (master_id,)).fetchone()
+
+    if not result:
+        await callback.answer(
+            "Usta profili topilmadi.",
+            show_alert=True
+        )
+        return
+
+    name, profession, region, district, phone = result
+
+    await callback.message.answer(
+        f"👤 {name}\n"
+        f"🔧 Kasb: {profession}\n"
+        f"📍 Hudud: {region}, {district}\n"
+        f"📞 Telefon: {phone}\n\n"
+        "📸 Ustaning bajargan ishlari:"
+    )
+
+    files = db.execute("""
+        SELECT file_id, file_type
+        FROM portfolio
+        WHERE master_id = ?
+        ORDER BY id DESC
+        LIMIT 20
+    """, (master_id,)).fetchall()
+
+    if not files:
+        await callback.message.answer(
+            "Hozircha usta ish namunalarini joylamagan."
+        )
+    else:
+        for file_id, file_type in files:
+            if file_type == "photo":
+                await callback.message.answer_photo(file_id)
+            elif file_type == "video":
+                await callback.message.answer_video(file_id)
+
+    await callback.answer()
 WEBHOOK_PATH = "/webhook"
 
 
